@@ -3,58 +3,172 @@ from __future__ import annotations
 import json, os, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, filedialog, messagebox, colorchooser
 try:
-    from PIL import Image, ImageTk
+    from PIL import Image, ImageTk, ImageDraw, ImageFont
 except ImportError:
-    Image = ImageTk = None
+    Image = ImageTk = ImageDraw = ImageFont = None
 from core.media import probe, make_thumbnail, VIDEO_EXTS, AUDIO_EXTS, IMAGE_EXTS, find_tool
 from core.project import new_project, save_project, load_project, clip_end, split_clip, TRACKS, KEYFRAME_PROPERTIES, add_keyframe
 from core.render import export_project
 
-BG, PANEL, PANEL2, FG, MUTED, ACCENT, VIDEO, AUDIO = '#111318', '#191d24', '#222833', '#edf1f7', '#9aa5b5', '#55b7ff', '#365f87', '#426d55'
+BG, PANEL, PANEL2, FG, MUTED, ACCENT, VIDEO, AUDIO = '#0b0d14', '#151925', '#202638', '#f4f5ff', '#929bb2', '#28c7ff', '#5145a8', '#087f8c'
 
 class CineEditor:
     def __init__(self, root):
-        self.root = root; self.root.title('CineEditor'); self.root.geometry('1280x780'); self.root.minsize(900, 600); self.root.configure(bg=BG)
+        self.root = root; self.root.title('CineEditor Studio v0.3'); self.root.geometry('1500x920'); self.root.minsize(1120, 720); self.root.configure(bg=BG)
+        try: self.root.iconbitmap(str(Path(__file__).parent / 'assets' / 'cineeditor.ico'))
+        except Exception: pass
         self.project = new_project(); self.project_path = None; self.selected = None; self.playhead = 0.0; self.zoom = 80.0; self.drag = None; self.preview_photo = None; self.cancel_event = threading.Event()
         self._style(); self._build(); self._refresh_all(); self._check_tools()
 
     def _style(self):
-        s = ttk.Style(); s.theme_use('clam'); s.configure('.', background=PANEL, foreground=FG, fieldbackground=PANEL2, bordercolor='#343c49')
-        s.configure('TButton', background=PANEL2, foreground=FG, padding=7); s.map('TButton', background=[('active','#303b4a')])
-        s.configure('TLabel', background=PANEL, foreground=FG); s.configure('TEntry', fieldbackground=PANEL2, foreground=FG)
-        s.configure('TCombobox', fieldbackground=PANEL2, foreground=FG); s.configure('Treeview', background=PANEL2, fieldbackground=PANEL2, foreground=FG, rowheight=25)
-        s.configure('Treeview.Heading', background='#2a313d', foreground=FG)
+        s = ttk.Style(); s.theme_use('clam')
+        s.configure('.', background=PANEL, foreground=FG, fieldbackground=PANEL2, bordercolor='#30394d', font=('Segoe UI', 9))
+        s.configure('TButton', background='#252b3d', foreground=FG, padding=(10, 7), borderwidth=0, focusthickness=0)
+        s.map('TButton', background=[('active','#37415d'), ('pressed','#27324a')], foreground=[('disabled','#657087')])
+        s.configure('Accent.TButton', background='#6652df', foreground='#ffffff', padding=(13, 8), font=('Segoe UI', 9, 'bold'))
+        s.map('Accent.TButton', background=[('active','#806cff'), ('pressed','#5140bf')])
+        s.configure('TLabel', background=PANEL, foreground=FG)
+        s.configure('TEntry', fieldbackground='#202638', foreground=FG, insertcolor=FG, padding=6)
+        s.configure('TCombobox', fieldbackground='#202638', foreground=FG, padding=5, arrowcolor=FG)
+        s.map('TCombobox', fieldbackground=[('readonly','#202638')], foreground=[('readonly',FG)])
+        s.configure('Treeview', background='#111722', fieldbackground='#111722', foreground=FG, rowheight=31, borderwidth=0)
+        s.configure('Treeview.Heading', background='#252d40', foreground='#cbd4e8', padding=7, relief='flat')
+        s.map('Treeview', background=[('selected','#394b78')], foreground=[('selected','#ffffff')])
 
     def _build(self):
-        top = tk.Frame(self.root, bg='#171b22', height=48); top.pack(fill='x'); top.pack_propagate(False)
-        tk.Label(top, text='CINEEDITOR', bg='#171b22', fg='white', font=('Segoe UI', 15, 'bold')).pack(side='left', padx=16)
-        for label, fn in [('New', self.new_project), ('Open', self.open_project), ('Save', self.save), ('Import', self.import_media), ('Export', self.export)]: ttk.Button(top, text=label, command=fn).pack(side='left', padx=4, pady=7)
-        self.project_label = tk.Label(top, text='Untitled Project', bg='#171b22', fg=MUTED); self.project_label.pack(side='right', padx=15)
-        main = tk.PanedWindow(self.root, orient='horizontal', bg=BG, sashwidth=5, bd=0); main.pack(fill='both', expand=True, padx=7, pady=7)
-        left = tk.Frame(main, bg=PANEL, width=260); main.add(left, minsize=190)
-        tk.Label(left, text='MEDIA LIBRARY', bg=PANEL, fg=MUTED, font=('Segoe UI', 9, 'bold')).pack(anchor='w', padx=10, pady=(10,5))
-        ttk.Button(left, text='+ Import media', command=self.import_media).pack(fill='x', padx=8, pady=4)
-        self.media_tree = ttk.Treeview(left, columns=('duration','type'), show='tree headings', selectmode='browse'); self.media_tree.heading('#0', text='File'); self.media_tree.heading('duration', text='Duration'); self.media_tree.heading('type', text='Type'); self.media_tree.column('#0', width=130); self.media_tree.column('duration', width=55); self.media_tree.column('type', width=48); self.media_tree.pack(fill='both', expand=True, padx=7, pady=7)
-        self.media_tree.bind('<Double-1>', self.add_selected_media)
-        center = tk.Frame(main, bg=BG); main.add(center, minsize=400)
-        preview_panel = tk.Frame(center, bg='#080a0d', height=300); preview_panel.pack(fill='both', expand=True, padx=2, pady=2); preview_panel.pack_propagate(False)
-        self.preview = tk.Label(preview_panel, text='Import a video and add it to the timeline', bg='#080a0d', fg=MUTED, font=('Segoe UI', 12)); self.preview.pack(fill='both', expand=True)
-        controls = tk.Frame(center, bg=PANEL); controls.pack(fill='x')
-        ttk.Button(controls, text='▶ Preview clip', command=self.play_preview).pack(side='left', padx=5, pady=5)
-        ttk.Button(controls, text='Set playhead to 0', command=lambda:self.set_playhead(0)).pack(side='left', padx=5)
-        self.time_label = tk.Label(controls, text='00:00.000', bg=PANEL, fg=FG); self.time_label.pack(side='right', padx=10)
-        timeline_head = tk.Frame(center, bg=PANEL); timeline_head.pack(fill='x', pady=(6,0))
-        tk.Label(timeline_head, text='TIMELINE', bg=PANEL, fg=MUTED, font=('Segoe UI', 9, 'bold')).pack(side='left', padx=8)
-        for label, fn in [('Add to timeline', self.add_selected_media), ('Split', self.split_selected), ('Delete', self.delete_selected), ('−', lambda:self.change_zoom(0.8)), ('+', lambda:self.change_zoom(1.25))]: ttk.Button(timeline_head, text=label, command=fn).pack(side='left', padx=3, pady=4)
-        self.timeline = tk.Canvas(center, bg='#10141a', height=235, highlightthickness=0); self.timeline.pack(fill='both', expand=False, padx=2, pady=2)
+        # Header and project actions
+        top = tk.Frame(self.root, bg='#0d111b', height=62); top.pack(fill='x'); top.pack_propagate(False)
+        logo_path = Path(__file__).parent / 'assets' / 'cineeditor-logo.png'
+        if ImageTk and logo_path.exists():
+            try:
+                logo = Image.open(logo_path).resize((40, 40), Image.Resampling.LANCZOS)
+                self.logo_photo = ImageTk.PhotoImage(logo)
+                tk.Label(top, image=self.logo_photo, bg='#0d111b').pack(side='left', padx=(14, 8), pady=9)
+            except Exception: pass
+        brand = tk.Frame(top, bg='#0d111b'); brand.pack(side='left', padx=(0, 22))
+        tk.Label(brand, text='Cine', bg='#0d111b', fg='#f6f7ff', font=('Segoe UI', 18, 'bold')).pack(side='left')
+        tk.Label(brand, text='Editor', bg='#0d111b', fg='#a78bfa', font=('Segoe UI', 18, 'bold')).pack(side='left')
+        tk.Label(brand, text='STUDIO', bg='#0d111b', fg='#71809b', font=('Segoe UI', 7, 'bold')).pack(side='left', padx=(7,0), pady=(12,0))
+        ttk.Button(top, text='＋ New', command=self.new_project).pack(side='left', padx=3, pady=12)
+        ttk.Button(top, text='Open', command=self.open_project).pack(side='left', padx=3, pady=12)
+        ttk.Button(top, text='Save', command=self.save).pack(side='left', padx=3, pady=12)
+        self.project_label = tk.Label(top, text='Untitled Project', bg='#0d111b', fg='#cbd5e1', font=('Segoe UI', 10, 'bold'))
+        self.project_label.pack(side='left', expand=True)
+        ttk.Button(top, text='＋ Import', command=self.import_media).pack(side='right', padx=6, pady=12)
+        ttk.Button(top, text='⇧ Export', style='Accent.TButton', command=self.export).pack(side='right', padx=(4,14), pady=12)
+
+        # CapCut-inspired editing workspace ribbon
+        ribbon = tk.Frame(self.root, bg='#171d2b', height=58); ribbon.pack(fill='x'); ribbon.pack_propagate(False)
+        tools = [
+            ('▣  Media', self.import_media), ('♫  Audio', self.import_media),
+            ('T  Text', self.add_text_overlay), ('✦  Effects', lambda:self.show_tool_info('Effects')),
+            ('◇  Transitions', lambda:self.show_tool_info('Transitions')),
+            ('◐  Filters', self.focus_filter_control), ('CC  Captions', lambda:self.show_tool_info('Captions')),
+        ]
+        for i, (label, fn) in enumerate(tools):
+            btn = ttk.Button(ribbon, text=label, command=fn)
+            btn.pack(side='left', padx=(9 if i == 0 else 3, 3), pady=10)
+        tk.Label(ribbon, text='EDIT WORKSPACE', bg='#171d2b', fg='#75829a', font=('Segoe UI', 8, 'bold')).pack(side='right', padx=18)
+
+        main = tk.PanedWindow(self.root, orient='horizontal', bg=BG, sashwidth=5, sashrelief='flat', bd=0)
+        main.pack(fill='both', expand=True, padx=8, pady=8)
+        left = tk.Frame(main, bg=PANEL, width=275); main.add(left, minsize=220, width=275)
+        tk.Label(left, text='PROJECT MEDIA', bg=PANEL, fg='#aab5ca', font=('Segoe UI', 9, 'bold')).pack(anchor='w', padx=13, pady=(13,8))
+        import_row = tk.Frame(left, bg=PANEL); import_row.pack(fill='x', padx=10, pady=(0,8))
+        ttk.Button(import_row, text='＋ Import media', style='Accent.TButton', command=self.import_media).pack(fill='x')
+        self.media_tree = ttk.Treeview(left, columns=('duration','type'), show='tree headings', selectmode='browse')
+        self.media_tree.heading('#0', text='Name'); self.media_tree.heading('duration', text='Length'); self.media_tree.heading('type', text='Kind')
+        self.media_tree.column('#0', width=145, minwidth=100); self.media_tree.column('duration', width=62, anchor='center'); self.media_tree.column('type', width=55, anchor='center')
+        self.media_tree.pack(fill='both', expand=True, padx=9, pady=(0,9)); self.media_tree.bind('<Double-1>', self.add_selected_media)
+        tk.Label(left, text='Tip: double-click media to add it to the timeline', bg=PANEL, fg=MUTED, font=('Segoe UI', 8), wraplength=240).pack(anchor='w', padx=12, pady=(0,10))
+
+        center = tk.Frame(main, bg=BG); main.add(center, minsize=480)
+        player_header = tk.Frame(center, bg='#121824', height=34); player_header.pack(fill='x', padx=2, pady=(2,0)); player_header.pack_propagate(False)
+        tk.Label(player_header, text='PREVIEW PLAYER', bg='#121824', fg='#aab5ca', font=('Segoe UI', 8, 'bold')).pack(side='left', padx=12, pady=8)
+        tk.Label(player_header, text='16:9  •  720p workspace', bg='#121824', fg='#75829a', font=('Segoe UI', 8)).pack(side='right', padx=12)
+        preview_panel = tk.Frame(center, bg='#080b12', height=320, highlightbackground='#252d40', highlightthickness=1)
+        preview_panel.pack(fill='both', expand=True, padx=2, pady=2); preview_panel.pack_propagate(False)
+        self.preview = tk.Label(preview_panel, text='Import media to begin your edit', bg='#080b12', fg='#7f8ba3', font=('Segoe UI', 13))
+        self.preview.pack(fill='both', expand=True)
+        controls = tk.Frame(center, bg='#151b28', height=42); controls.pack(fill='x', padx=2); controls.pack_propagate(False)
+        ttk.Button(controls, text='▶ Preview clip', command=self.play_preview).pack(side='left', padx=7, pady=5)
+        ttk.Button(controls, text='↤ Go to start', command=lambda:self.set_playhead(0)).pack(side='left', padx=3, pady=5)
+        self.time_label = tk.Label(controls, text='00:00.000', bg='#151b28', fg='#cbd5e1', font=('Consolas', 9, 'bold'))
+        self.time_label.pack(side='right', padx=12)
+
+        timeline_head = tk.Frame(center, bg='#171d2b', height=44); timeline_head.pack(fill='x', padx=2, pady=(7,0)); timeline_head.pack_propagate(False)
+        tk.Label(timeline_head, text='TIMELINE', bg='#171d2b', fg='#cbd5e1', font=('Segoe UI', 9, 'bold')).pack(side='left', padx=12)
+        for label, fn in [('＋ Add', self.add_selected_media), ('✂ Split', self.split_selected), ('Delete', self.delete_selected), ('−', lambda:self.change_zoom(0.8)), ('＋', lambda:self.change_zoom(1.25))]:
+            ttk.Button(timeline_head, text=label, command=fn).pack(side='left', padx=3, pady=5)
+        self.timeline = tk.Canvas(center, bg='#0f141e', height=315, highlightthickness=0)
+        self.timeline.pack(fill='both', expand=False, padx=2, pady=(0,2))
         self.timeline.bind('<Button-1>', self.timeline_click); self.timeline.bind('<B1-Motion>', self.timeline_drag); self.timeline.bind('<ButtonRelease-1>', self.timeline_release)
         self.timeline.bind('<MouseWheel>', self.timeline_wheel)
-        right = tk.Frame(main, bg=PANEL, width=225); main.add(right, minsize=185)
-        tk.Label(right, text='INSPECTOR', bg=PANEL, fg=MUTED, font=('Segoe UI', 9, 'bold')).pack(anchor='w', padx=10, pady=(10,8))
-        self.inspector = tk.Frame(right, bg=PANEL); self.inspector.pack(fill='both', expand=True, padx=10)
-        self.status = tk.Label(self.root, text='Ready', anchor='w', bg='#171b22', fg=MUTED, padx=10); self.status.pack(fill='x', side='bottom')
+
+        right = tk.Frame(main, bg=PANEL, width=285); main.add(right, minsize=230, width=285)
+        inspector_head = tk.Frame(right, bg=PANEL, height=42); inspector_head.pack(fill='x'); inspector_head.pack_propagate(False)
+        tk.Label(inspector_head, text='INSPECTOR', bg=PANEL, fg='#aab5ca', font=('Segoe UI', 9, 'bold')).pack(side='left', padx=13, pady=12)
+        tk.Label(inspector_head, text='CLIP', bg='#29234a', fg='#c4b5fd', font=('Segoe UI', 8, 'bold'), padx=8, pady=3).pack(side='right', padx=12)
+        self.inspector = tk.Frame(right, bg=PANEL); self.inspector.pack(fill='both', expand=True, padx=12, pady=(0,10))
+        self.status = tk.Label(self.root, text='● Ready  |  CineEditor Studio v0.3', anchor='w', bg='#0d111b', fg='#91a0ba', padx=12, pady=6, font=('Segoe UI', 8))
+        self.status.pack(fill='x', side='bottom')
+
+    def focus_filter_control(self):
+        if not self._find_selected():
+            self.status.config(text='Select a video clip to apply a filter preset.')
+            return
+        self._show_inspector()
+        self.status.config(text='Choose a filter preset in the Inspector and apply it to the selected clip.')
+
+    def show_tool_info(self, tool_name):
+        messagebox.showinfo(tool_name, f'{tool_name} tools are planned for the next CineEditor development stage. This build does not pretend these controls are functional yet.')
+
+    def add_text_overlay(self):
+        if Image is None:
+            messagebox.showerror('Text overlay unavailable', 'Pillow is required. The portable build normally includes it; reinstall the latest build if it is missing.')
+            return
+        dialog = tk.Toplevel(self.root); dialog.title('Create text overlay'); dialog.configure(bg=PANEL); dialog.geometry('420x300'); dialog.transient(self.root); dialog.grab_set()
+        tk.Label(dialog,text='TITLE TEXT',bg=PANEL,fg=FG,font=('Segoe UI',10,'bold')).pack(anchor='w',padx=16,pady=(16,5))
+        text_var=tk.StringVar(value='YOUR TITLE'); ttk.Entry(dialog,textvariable=text_var).pack(fill='x',padx=16)
+        tk.Label(dialog,text='Duration (seconds)',bg=PANEL,fg=MUTED).pack(anchor='w',padx=16,pady=(12,3))
+        duration_var=tk.StringVar(value='5'); ttk.Entry(dialog,textvariable=duration_var).pack(fill='x',padx=16)
+        color_var=tk.StringVar(value='#ffffff')
+        def choose_color():
+            chosen=colorchooser.askcolor(color=color_var.get(),title='Choose title color')
+            if chosen and chosen[1]: color_var.set(chosen[1])
+        row=tk.Frame(dialog,bg=PANEL); row.pack(fill='x',padx=16,pady=12)
+        ttk.Button(row,text='Choose text color',command=choose_color).pack(side='left')
+        tk.Label(row,textvariable=color_var,bg=PANEL,fg=FG).pack(side='left',padx=10)
+        def create():
+            title=text_var.get().strip()
+            try: duration=float(duration_var.get())
+            except ValueError: messagebox.showerror('Invalid duration','Enter a number of seconds.',parent=dialog); return
+            if not title or not 0.2 <= duration <= 600:
+                messagebox.showerror('Invalid title','Enter title text and a duration from 0.2 to 600 seconds.',parent=dialog); return
+            target=filedialog.asksaveasfilename(parent=dialog,title='Save title overlay',defaultextension='.png',filetypes=[('PNG image','*.png')],initialfile='CineEditor-Title.png')
+            if not target:return
+            try:
+                canvas=Image.new('RGBA',(1280,720),(0,0,0,0)); draw=ImageDraw.Draw(canvas)
+                font_path='C:/Windows/Fonts/arialbd.ttf' if os.name=='nt' else '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
+                try: font=ImageFont.truetype(font_path,72)
+                except Exception: font=ImageFont.load_default()
+                box=draw.textbbox((0,0),title,font=font,stroke_width=2); tw,th=box[2]-box[0],box[3]-box[1]
+                x=(1280-tw)//2; y=(720-th)//2
+                draw.text((x+3,y+4),title,font=font,fill=(0,0,0,170),stroke_width=4,stroke_fill=(0,0,0,150))
+                rgb=tuple(int(color_var.get().lstrip('#')[i:i+2],16) for i in (0,2,4))
+                draw.text((x,y),title,font=font,fill=rgb+(255,),stroke_width=2,stroke_fill=(15,18,30,230))
+                canvas.save(target)
+                media={'path':str(Path(target).resolve()),'name':Path(target).name,'duration':duration,'width':1280,'height':720,'fps':'0/1','has_video':False,'has_audio':False,'is_image':True}
+                self.project['media'].append(media)
+                start=max(self.playhead,max((clip_end(c) for c in self.project['tracks']['V2']),default=0.0))
+                clip={'id':f'{time.time_ns()}','path':media['path'],'name':media['name'],'timeline_start':start,'source_in':0.0,'source_out':duration,'volume':1.0,'has_audio':False,'is_image':True}
+                self.project['tracks']['V2'].append(clip); self.selected=('V2',clip['id']); self.set_playhead(start); self._refresh_all()
+                self.status.config(text='Title overlay created on V2. Move it or adjust its duration on the timeline.')
+                dialog.destroy()
+            except Exception as e: messagebox.showerror('Title creation failed',str(e),parent=dialog)
+        ttk.Button(dialog,text='Create title overlay on timeline',command=create).pack(fill='x',padx=16,pady=12)
 
     def _check_tools(self):
         missing = [x for x in ('ffmpeg','ffprobe') if not find_tool(x)]
@@ -90,7 +204,7 @@ class CineEditor:
         if not m: return
         track='V1' if m.get('has_video') or m.get('is_image') else 'A1'
         clips=self.project['tracks'][track]; pos=max(self.playhead, max((clip_end(c) for c in clips), default=0))
-        clip={'id':f'{time.time_ns()}','path':m['path'],'name':m['name'],'timeline_start':pos,'source_in':0.0,'source_out':float(m['duration']),'volume':1.0,'has_audio':bool(m.get('has_audio',False))}
+        clip={'id':f'{time.time_ns()}','path':m['path'],'name':m['name'],'timeline_start':pos,'source_in':0.0,'source_out':float(m['duration']),'volume':1.0,'has_audio':bool(m.get('has_audio',False)),'is_image':bool(m.get('is_image',False))}
         clips.append(clip); self.selected=(track,clip['id']); self.set_playhead(pos); self._refresh_all(); self.status.config(text=f'Added {m["name"]} to {track}.')
     def _find_selected(self):
         if not self.selected:return None
@@ -130,19 +244,23 @@ class CineEditor:
         self.drag=None; self._refresh_all()
     @staticmethod
     def track_at(y):
-        rows={'V1':35,'V2':80,'A1':125,'A2':170}
-        return min(rows,key=lambda t:abs(rows[t]-y)) if 10<=y<=205 else None
+        rows={'V3':43,'V2':89,'V1':135,'A1':181,'A2':227,'A3':273}
+        return min(rows,key=lambda t:abs(rows[t]-y)) if 20<=y<=300 else None
     def _draw_timeline(self):
-        cv=self.timeline; cv.delete('all'); w=max(cv.winfo_width(),500); h=235
-        cv.create_rectangle(0,0,w,h,fill='#10141a',outline='')
-        for t,y in [('V1',35),('V2',80),('A1',125),('A2',170)]:
-            cv.create_text(8,y+13,text=t,fill='#aab4c2',anchor='w',font=('Segoe UI',9,'bold')); cv.create_line(55,y+32,w,y+32,fill='#303844')
+        cv=self.timeline; cv.delete('all'); w=max(cv.winfo_width(),500); h=315
+        cv.create_rectangle(0,0,w,h,fill='#0f141e',outline='')
+        rows=[('V3',43),('V2',89),('V1',135),('A1',181),('A2',227),('A3',273)]
+        for t,y in rows:
+            tint='#19243a' if t.startswith('V') else '#14252a'
+            cv.create_rectangle(0,y-17,94,y+19,fill='#151d2a',outline='')
+            cv.create_text(13,y,text=t,fill='#b9c5dc' if t.startswith('V') else '#8edbd4',anchor='w',font=('Segoe UI',9,'bold'))
+            cv.create_line(96,y+21,w,y+21,fill='#293244')
         max_time=max([self.playhead+5]+[clip_end(c) for tr in TRACKS for c in self.project['tracks'][tr]])
         for sec in range(0,int(max_time)+11):
             x=105+sec*self.zoom
             if x>w:break
             cv.create_line(x,0,x,h,fill='#242b35'); cv.create_text(x+3,10,text=f'{sec//60:02d}:{sec%60:02d}',fill='#788596',anchor='w',font=('Segoe UI',8))
-        for track,y in [('V1',18),('V2',63),('A1',108),('A2',153)]:
+        for track,y in [('V3',27),('V2',73),('V1',119),('A1',165),('A2',211),('A3',257)]:
             for c in self.project['tracks'][track]:
                 x1=105+float(c['timeline_start'])*self.zoom; x2=x1+(float(c['source_out'])-float(c['source_in']))*self.zoom
                 color=VIDEO if track.startswith('V') else AUDIO
@@ -172,6 +290,14 @@ class CineEditor:
                 c.update(vals); self._refresh_all(); self.status.config(text='Clip properties updated.')
             except Exception as e: messagebox.showerror('Invalid properties',str(e))
         ttk.Button(self.inspector,text='Apply clip properties',command=apply).pack(fill='x',pady=(2,8))
+        if self.selected[0].startswith('V'):
+            tk.Label(self.inspector,text='COLOR & LOOK PRESET',bg=PANEL,fg='#a78bfa',font=('Segoe UI',9,'bold')).pack(anchor='w',pady=(5,3))
+            filter_var=tk.StringVar(value=c.get('filter_preset','None'))
+            filter_combo=ttk.Combobox(self.inspector,textvariable=filter_var,values=['None','Cinematic','Monochrome','Vintage','Vivid','Cool','Warm','Soft Blur','Sharpen','Sepia'],state='readonly')
+            filter_combo.pack(fill='x',pady=(0,4))
+            def apply_filter():
+                c['filter_preset']=filter_var.get(); self.status.config(text=f"{filter_var.get()} look applied to {c['name']} for export.")
+            ttk.Button(self.inspector,text='Apply look to clip',command=apply_filter).pack(fill='x',pady=(0,8))
         tk.Label(self.inspector,text='KEYFRAME ANIMATION',bg=PANEL,fg=ACCENT,font=('Segoe UI',9,'bold')).pack(anchor='w',pady=(4,4))
         video_clip=self.selected[0].startswith('V')
         properties=list(KEYFRAME_PROPERTIES) if video_clip else ['volume']
