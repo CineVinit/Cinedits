@@ -1,0 +1,61 @@
+
+name: Build CineEditor for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          architecture: 'x64'
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip pyinstaller pillow
+
+      - name: Download FFmpeg Windows essentials build
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile "$env:RUNNER_TEMP\ffmpeg.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\ffmpeg.zip" -DestinationPath "$env:RUNNER_TEMP\ffmpeg" -Force
+          $bin = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1
+          if (-not $bin) { throw 'FFmpeg archive did not contain an expected folder.' }
+          New-Item -ItemType Directory -Force -Path 'tools' | Out-Null
+          foreach ($tool in @('ffmpeg.exe','ffprobe.exe','ffplay.exe')) {
+            $source = Join-Path $bin.FullName "bin\$tool"
+            if (-not (Test-Path $source)) { throw "Missing $tool in FFmpeg archive." }
+            Copy-Item $source 'tools/' -Force
+          }
+
+      - name: Build portable application folder
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --windowed --onedir --name CineEditor --collect-all PIL --hidden-import tkinter --hidden-import tkinter.ttk app.py
+          New-Item -ItemType Directory -Force -Path 'dist/CineEditor/tools' | Out-Null
+          Copy-Item 'tools/*.exe' 'dist/CineEditor/tools/' -Force
+          Copy-Item 'README.md','FEATURE_STATUS.md','LICENSE','THIRD_PARTY_NOTICES.md' 'dist/CineEditor/' -Force
+          if (-not (Test-Path 'dist/CineEditor/CineEditor.exe')) { throw 'CineEditor.exe was not created.' }
+
+      - name: Create portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path 'dist/CineEditor/*' -DestinationPath 'CineEditor-Windows-x64-Portable.zip' -Force
+
+      - name: Upload Windows portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: CineEditor-Windows-x64-Portable
+          path: CineEditor-Windows-x64-Portable.zip
+          if-no-files-found: error
+          retention-days: 14
